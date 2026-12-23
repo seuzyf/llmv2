@@ -1,6 +1,6 @@
 import { Router, type Request, type Response } from 'express';
 import multer from 'multer';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
@@ -74,6 +74,23 @@ export function tmgRouter(base: string) {
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
   setInterval(expire, 3600000).unref();
 
+  const resolvePython = (() => {
+    let cached: string | undefined;
+    return () => {
+      if (process.env.TMG_PYTHON) return process.env.TMG_PYTHON;
+      if (cached) return cached;
+      if (process.platform !== 'win32') {
+        const probe = spawnSync('python3', ['--version'], { stdio: 'ignore' });
+        if (probe.status === 0) {
+          cached = 'python3';
+          return cached;
+        }
+      }
+      cached = 'python';
+      return cached;
+    };
+  })();
+
   function worker(req: Request, res: Response, action: string, id: string) {
     const dir = path.join(root, id);
     if (action !== 'lookup' && busy.has(id)) return res.status(409).json({ error: '该批材料正在审核' });
@@ -84,7 +101,7 @@ export function tmgRouter(base: string) {
       'X-Accel-Buffering': 'no',
     });
     const child = spawn(
-      process.env.TMG_PYTHON || 'python',
+      resolvePython(),
       ['-B', '-u', 'server/tmg/scripts/web.py', dir, action],
       {
         env: { ...process.env, PYTHONUTF8: '1', TMG_BASE: base },
@@ -106,7 +123,7 @@ export function tmgRouter(base: string) {
           event.result.run = id;
         }
         if (event.result || event.error) terminal = event;
-        else if (event.progress) res.write(JSON.stringify(event) + '\n');
+        else if (event.progress || event.step) res.write(JSON.stringify(event) + '\n');
       } catch {
         /* native parser diagnostics */
       }

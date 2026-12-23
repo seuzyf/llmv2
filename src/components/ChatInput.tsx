@@ -1,9 +1,8 @@
 // src/components/ChatInput.tsx
-import SlideMaker from './SlideMaker';
 import React, { useState, useRef, useEffect } from 'react';
 import {
   Send, Paperclip, X, FileUp, Link as LinkIcon, Image as ImageIcon,
-  ClipboardCheck,
+  ClipboardCheck, Presentation,
 } from 'lucide-react';
 import { MessageImage } from '../types';
 import TmgAuditWizard from './TmgAuditWizard';
@@ -16,6 +15,8 @@ interface ChatInputProps {
     images: MessageImage[]
   ) => void;
   onExecuteAudit: (jobs: AuditJob[], emailConfig?: EmailConfig) => void;
+  onOpenPpt?: (draft?: { title?: string; text?: string; files?: File[] }) => void;
+  onOpenTmg?: () => void;
 }
 
 interface SelectedImageData {
@@ -25,7 +26,7 @@ interface SelectedImageData {
 
 export default function ChatInput({
   isGenerating, onSubmit,
-  onExecuteAudit,
+  onExecuteAudit, onOpenPpt, onOpenTmg,
 }: ChatInputProps) {
   // 普通输入状态
   const [input, setInput] = useState('');
@@ -201,19 +202,35 @@ export default function ChatInput({
         <div className="flex flex-wrap gap-2 mb-2">
           <button
             type="button"
-            onClick={() => setAuditMode(!auditMode)}
+            onClick={() => (onOpenTmg ? onOpenTmg() : setAuditMode(!auditMode))}
             disabled={isSubmitting}
-            className={`flex items-center gap-2 px-4 py-1.5 rounded-t-xl text-sm font-medium transition-all ${
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
               auditMode
-                ? 'bg-[#2a2b3d] text-blue-400 border border-b-0 border-gray-700 shadow-[0_4px_0_0_#2a2b3d] translate-y-[1px] relative z-10'
-                : 'bg-transparent text-gray-400 hover:text-gray-200 border border-transparent'
+                ? 'bg-[#2a2b3d] text-blue-400 border border-b-0 border-gray-700'
+                : 'bg-cyan-400/10 text-cyan-200 hover:bg-cyan-400/20 border border-transparent'
             } disabled:opacity-50 disabled:cursor-not-allowed`}
-            title={auditMode ? '关闭 TMG 面板，返回普通聊天' : '打开 TMG 材料评审面板'}
+            title={onOpenTmg ? '打开多轮子任务 TMG 审核工作台' : auditMode ? '关闭 TMG 面板，返回普通聊天' : '打开 TMG 材料评审面板'}
           >
-            <ClipboardCheck size={16} />
+            <ClipboardCheck size={15} />
             TMG材料评审
           </button>
-          {!auditMode && <SlideMaker files={selectedFiles} {...(input.length <= 64 && !input.includes('\n') ? {title:input} : {text:input})} />}
+          {!auditMode && onOpenPpt && (
+            <button
+              type="button"
+              disabled={isSubmitting}
+              onClick={() =>
+                onOpenPpt({
+                  files: selectedFiles,
+                  ...(input.length <= 64 && !input.includes('\n') ? { title: input } : { text: input }),
+                })
+              }
+              className="inline-flex items-center gap-1.5 rounded-lg text-xs font-medium text-orange-200 hover:bg-orange-400/20 bg-orange-400/10 px-3 py-1.5 disabled:opacity-40 transition-colors"
+              title="打开独立 PPT 生成工作台"
+            >
+              <Presentation size={15} />
+              生成 PPT
+            </button>
+          )}
         </div>
 
         {/* ============ 附件预览条（仅普通模式） ============ */}

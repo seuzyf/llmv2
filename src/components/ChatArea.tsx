@@ -12,9 +12,11 @@ interface ChatAreaProps {
   onUpdateMessages: (messages: Message[]) => void;
   isGenerating: boolean;
   setIsGenerating: (val: boolean) => void;
+  onOpenPpt?: (draft?: { title?: string; text?: string; files?: File[] }) => void;
+  onOpenTmg?: () => void;
 }
 
-export default function ChatArea({ session, onUpdateMessages, isGenerating, setIsGenerating }: ChatAreaProps) {
+export default function ChatArea({ session, onUpdateMessages, isGenerating, setIsGenerating, onOpenPpt, onOpenTmg }: ChatAreaProps) {
   const MAX_UPLOAD_LENGTH = 128000;
   const MAX_CONTEXT_CHARS = 120000;
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -439,6 +441,8 @@ export default function ChatArea({ session, onUpdateMessages, isGenerating, setI
         isGenerating={isGenerating}
         onSubmit={handleNormalSubmit}
         onExecuteAudit={executeAuditQueue}
+        onOpenPpt={onOpenPpt}
+        onOpenTmg={onOpenTmg}
       />
     </div>
   );

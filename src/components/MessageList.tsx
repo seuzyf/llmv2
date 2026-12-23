@@ -1,5 +1,4 @@
 // src/components/MessageList.tsx
-import SlideMaker from './SlideMaker';
 import React, { useEffect, useRef, useState } from 'react';
 import { Message, ChatSession, Citation } from '../types';
 import {
@@ -244,9 +243,6 @@ export default function MessageList({ session, isGenerating }: MessageListProps)
                             </ReactMarkdown>
                           </div>
 
-                          {!isCurrentGenerating && displayContent.trim() && (
-                            <div className="mt-3"><SlideMaker text={displayContent} title={message.auditRun ? session.messages[session.messages.indexOf(message)-1]?.taskName : undefined}/></div>
-                          )}
                           {message.reportId && !isCurrentGenerating && (
                             <div className="mt-3 flex items-center gap-2 flex-wrap">
                               <a

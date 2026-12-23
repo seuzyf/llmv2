@@ -4,15 +4,21 @@ import { Message, ChatSession } from './types';
 import Sidebar from './components/Sidebar';
 import ChatArea from './components/ChatArea';
 import AgentWorkspace from './components/AgentWorkspace';
-import { Menu, Workflow } from 'lucide-react';
+import SlideStudio from './components/SlideStudio';
+import { ClipboardCheck, Menu, Presentation, Workflow } from 'lucide-react';
+
+type AppRoute = 'chat' | 'tmg' | 'tasks' | 'ppt';
+const readRoute = (): AppRoute =>
+  location.hash === '#tmg' ? 'tmg' : location.hash === '#tasks' ? 'tasks' : location.hash === '#ppt' ? 'ppt' : 'chat';
 
 export default function App() {
-  const [agent,setAgent]=useState(location.hash==='#tasks');
-  useEffect(()=>{
-    const update=()=>setAgent(location.hash==='#tasks');
-    window.addEventListener('hashchange',update);
-    return ()=>window.removeEventListener('hashchange',update);
-  },[]);
+  const [route, setRoute] = useState<AppRoute>(readRoute);
+  const [pptDraft, setPptDraft] = useState<{ title?: string; text?: string; files?: File[] }>({});
+  useEffect(() => {
+    const update = () => setRoute(readRoute());
+    window.addEventListener('hashchange', update);
+    return () => window.removeEventListener('hashchange', update);
+  }, []);
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
@@ -145,7 +151,34 @@ export default function App() {
     );
   }
 
-  if(agent)return <AgentWorkspace username={username} close={()=>{location.hash=''}}/>;
+  const openPptStudio = (draft?: { title?: string; text?: string; files?: File[] }) => {
+    setPptDraft(draft || {});
+    location.hash = 'ppt';
+  };
+
+  if (route === 'tasks' || route === 'tmg') {
+    return (
+      <AgentWorkspace
+        username={username}
+        initialView={route === 'tmg' ? 'tmg' : 'general'}
+        onOpenPpt={openPptStudio}
+        close={() => { location.hash = ''; }}
+      />
+    );
+  }
+  if (route === 'ppt') {
+    return (
+      <SlideStudio
+        initialTitle={pptDraft.title}
+        initialText={pptDraft.text}
+        initialFiles={pptDraft.files}
+        close={() => {
+          setPptDraft({});
+          location.hash = '';
+        }}
+      />
+    );
+  }
 
   const currentSession = sessions.find(s => s.id === currentSessionId);
 
@@ -189,7 +222,29 @@ export default function App() {
               {currentSession?.title || '本地大模型对话'}
             </h1>
           </div>
-          <button disabled={isGenerating} onClick={()=>{location.hash='tasks'}} className="flex gap-2 items-center text-teal-200 text-sm shrink-0 px-3 py-2 bg-teal-400/10 rounded-xl hover:bg-teal-400/20"><Workflow size={16}/>智能任务</button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              disabled={isGenerating}
+              onClick={() => { location.hash = 'tmg'; }}
+              className="flex gap-1.5 items-center text-cyan-200 text-sm shrink-0 px-3 py-2 bg-cyan-400/10 rounded-xl hover:bg-cyan-400/20 disabled:opacity-40 transition-colors"
+            >
+              <ClipboardCheck size={16} />TMG 审核
+            </button>
+            <button
+              disabled={isGenerating}
+              onClick={() => openPptStudio()}
+              className="flex gap-1.5 items-center text-orange-200 text-sm shrink-0 px-3 py-2 bg-orange-400/10 rounded-xl hover:bg-orange-400/20 disabled:opacity-40 transition-colors"
+            >
+              <Presentation size={16} />生成 PPT
+            </button>
+            <button
+              disabled={isGenerating}
+              onClick={() => { location.hash = 'tasks'; }}
+              className="flex gap-1.5 items-center text-teal-200 text-sm shrink-0 px-3 py-2 bg-teal-400/10 rounded-xl hover:bg-teal-400/20 disabled:opacity-40 transition-colors"
+            >
+              <Workflow size={16} />智能任务
+            </button>
+          </div>
         </header>
 
         {currentSession && (
@@ -198,6 +253,8 @@ export default function App() {
             onUpdateMessages={(msgs) => updateSessionMessages(currentSession.id, msgs)}
             isGenerating={isGenerating}
             setIsGenerating={setIsGenerating}
+            onOpenPpt={openPptStudio}
+            onOpenTmg={() => { location.hash = 'tmg'; }}
           />
         )}
       </div>

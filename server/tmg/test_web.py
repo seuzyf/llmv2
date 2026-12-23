@@ -101,5 +101,57 @@ class WebTests(unittest.TestCase):
         self.assertEqual(web.lookup(self.db, dict(query="尾行验证"))["total"], 1)
 
 
+    def test_ask_continuation_on_length(self):
+        replies = [
+            {"finish_reason": "length", "message": {"content": "<think>思考</think>前半部分 [E0001]"}},
+            {"finish_reason": "stop", "message": {"content": "后半部分完成 [E0002]"}},
+        ]
+        with patch.object(web, "_request_completion", side_effect=replies) as mocked:
+            result = web.ask("输出报告", {"a": 1}, 6000)
+        self.assertEqual(mocked.call_count, 2)
+        self.assertIn("前半部分 [E0001]", result)
+        self.assertIn("后半部分完成 [E0002]", result)
+
+    def test_batch_shrink_on_length_truncation(self):
+        (self.files / "技术标准.txt").write_text("生产设备技术标准 指标项\n" * 3500 + "末行验证", "utf8")
+        self.prepare("{}")
+        calls = []
+
+        def answer(prompt, data, limit):
+            if isinstance(data, list):
+                return "汇总结论：通过 [E0001]"
+            units = next(iter(data.values()))
+            calls.append(len(units))
+            if len(calls) == 1:
+                raise web.LengthTruncatedError("模拟输出截断")
+            return f"记录 [{units[0][0]}]"
+
+        steps = []
+        def capture(**kw):
+            if "step" in kw:
+                steps.append(kw["step"]["phase"])
+
+        with patch.object(web, "ask", side_effect=answer), patch.object(web, "emit", side_effect=capture):
+            result = web.audit(self.folder, self.db, dict(taskId="standard_completeness", roles=self.roles))
+        self.assertGreater(calls[0], calls[1])
+        self.assertIn("retry", steps)
+        self.assertIn("verify", steps)
+        self.assertEqual(result["verdict"], "通过")
+        self.assertTrue(result["summary"])
+
+    def test_verdict_and_partial_mode(self):
+        self.assertEqual(web.extract_verdict("最终结论：通过 [E0001]", missing_required=["需求评审表"]), "证据不足")
+        self.assertEqual(web.extract_verdict("存在严重异常 [E0001]", missing_required=["需求评审表"]), "异常")
+        self.assertEqual(web.extract_verdict("最终结论：不通过 [E0001]"), "异常")
+        (self.files / "技术标准.txt").write_text("设备精度 ±0.02mm", "utf8")
+        self.prepare("{}")
+        with patch.object(web, "ask", return_value="最终结论：通过 [E0001]"):
+            result = web.audit(
+                self.folder, self.db, dict(taskId="req_satisfaction", roles=self.roles, partial=True)
+            )
+        self.assertEqual(result["verdict"], "证据不足")
+        self.assertTrue(any("需求评审表" in m for m in result["missingRequired"]))
+
+
 if __name__ == "__main__":
     unittest.main()

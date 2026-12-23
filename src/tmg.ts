@@ -41,6 +41,9 @@ export interface Report {
   content: string;
   units: number;
   batches: number;
+  verdict?: string;
+  summary?: string;
+  missingRequired?: string[];
 }
 
 export async function tmgRequest<T>(

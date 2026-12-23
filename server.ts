@@ -16,6 +16,7 @@ import { MATERIALS } from './src/config/materials.ts';
 import { createMailRouter } from './server/mailer.ts';
 import { agentRouter } from './server/agent/router.ts';
 import { slideSkills } from './server/slideSkills.ts';
+import { listServerTemplates, resolveServerTemplate } from './server/slideTemplates.ts';
 import { tmgRouter } from './server/tmg.ts';
 import os from 'node:os';
 import crypto from 'crypto';
@@ -207,13 +208,23 @@ async function startServer() {
   app.use('/api/mail', createMailRouter());
 
   // Resolve on every request so replacing the local file needs no server restart.
-  app.get('/api/slides/skills', (_req, res) => res.set('Cache-Control','no-store').json(slideSkills()));
-  app.get('/api/slides/template', (_req, res) => {
-    const dir = path.resolve('templates');
-    const name = fs.existsSync(path.join(dir, 'default.pptx')) ? 'default.pptx' : 'demo.pptx';
-    res.set({ 'Cache-Control': 'no-store', 'X-Template-Name': name });
-    res.sendFile(path.join(dir, name), err => {
-      if (err && !res.headersSent) res.status(404).json({error: '无法读取模板'});
+  app.get('/api/slides/skills', (_req, res) => res.set('Cache-Control', 'no-store').json(slideSkills()));
+  app.get('/api/slides/templates', (_req, res) => {
+    const templates = listServerTemplates().map(({ filePath: _filePath, ...meta }) => meta);
+    res.set('Cache-Control', 'no-store').json({ templates });
+  });
+  app.get('/api/slides/template', (req, res) => {
+    const id = typeof req.query.id === 'string' ? req.query.id : undefined;
+    const name = typeof req.query.name === 'string' ? req.query.name : undefined;
+    const tpl = resolveServerTemplate({ id, name });
+    if (!tpl) return res.status(404).json({ error: '未在 template 或 templates 目录中找到可用的 .pptx 模板' });
+    res.set({
+      'Cache-Control': 'no-store',
+      'X-Template-Name': encodeURIComponent(tpl.name),
+      'X-Template-Id': encodeURIComponent(tpl.id),
+    });
+    res.sendFile(tpl.filePath, (err) => {
+      if (err && !res.headersSent) res.status(404).json({ error: '无法读取模板' });
     });
   });
 
