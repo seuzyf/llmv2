@@ -1,26 +1,21 @@
 // src/components/ChatInput.tsx
+import SlideMaker from './SlideMaker';
 import React, { useState, useRef, useEffect } from 'react';
 import {
   Send, Paperclip, X, FileUp, Link as LinkIcon, Image as ImageIcon,
-  Database, ClipboardCheck,
+  ClipboardCheck,
 } from 'lucide-react';
 import { MessageImage } from '../types';
-import TmgAuditWizard, { MaterialFile } from './TmgAuditWizard';
+import TmgAuditWizard from './TmgAuditWizard';
+import { AuditJob, EmailConfig } from '../tmg';
 
 interface ChatInputProps {
   isGenerating: boolean;
   onSubmit: (
     input: string, files: File[], urls: string[],
-    images: MessageImage[], isRAGEnabled: boolean, isPublic: boolean
+    images: MessageImage[]
   ) => void;
-  materials: Record<string, MaterialFile[]>;
-  parsing: boolean;
-  onUploadMaterial: (id: string, files: File[]) => void;
-  onRemoveMaterial: (id: string, fileId: string) => void;
-  onExecuteAudit: (
-    jobs: { taskId: string; taskName: string; materials: Record<string, MaterialFile[]> }[],
-    emailConfig?: import('./TmgAuditWizard').EmailConfig
-  ) => void;
+  onExecuteAudit: (jobs: AuditJob[], emailConfig?: EmailConfig) => void;
 }
 
 interface SelectedImageData {
@@ -30,7 +25,7 @@ interface SelectedImageData {
 
 export default function ChatInput({
   isGenerating, onSubmit,
-  materials, parsing, onUploadMaterial, onRemoveMaterial, onExecuteAudit,
+  onExecuteAudit,
 }: ChatInputProps) {
   // 普通输入状态
   const [input, setInput] = useState('');
@@ -45,8 +40,6 @@ export default function ChatInput({
   const [isCompressionEnabled, setIsCompressionEnabled] = useState(true);
   const [isProcessing, setIsProcessing] = useState(false);
 
-  const [isRAGEnabled, setIsRAGEnabled] = useState(false);
-  const [isPublic, setIsPublic] = useState(false);
 
   // TMG 模式
   const [auditMode, setAuditMode] = useState(false);
@@ -186,7 +179,7 @@ export default function ChatInput({
         else base64 = await readFileAsBase64(imgData.file);
         finalImages.push({ name: imgData.file.name, base64 });
       }
-      onSubmit(input, selectedFiles, selectedUrls, finalImages, isRAGEnabled, isPublic);
+      onSubmit(input, selectedFiles, selectedUrls, finalImages);
       setInput('');
       setSelectedFiles([]);
       setSelectedUrls([]);
@@ -205,21 +198,7 @@ export default function ChatInput({
     <div className="p-4 bg-[#1e1e2e] border-t border-gray-800 shrink-0">
       <div className="max-w-4xl mx-auto relative">
         {/* ============ 顶部按钮行：始终显示 ============ */}
-        <div className="flex gap-2 mb-2">
-          <button
-            type="button"
-            onClick={() => setIsRAGEnabled(!isRAGEnabled)}
-            disabled={isSubmitting || auditMode}
-            className={`flex items-center gap-2 px-4 py-1.5 rounded-t-xl text-sm font-medium transition-all ${
-              isRAGEnabled && !auditMode
-                ? 'bg-[#1e3a5f] text-cyan-400 border border-b-0 border-cyan-800 shadow-[0_4px_0_0_#1e3a5f] translate-y-[1px] relative z-10'
-                : 'bg-transparent text-gray-400 hover:text-gray-200 border border-transparent'
-            } disabled:opacity-50 disabled:cursor-not-allowed`}
-          >
-            <Database size={16} />
-            启用知识库
-          </button>
-
+        <div className="flex flex-wrap gap-2 mb-2">
           <button
             type="button"
             onClick={() => setAuditMode(!auditMode)}
@@ -234,6 +213,7 @@ export default function ChatInput({
             <ClipboardCheck size={16} />
             TMG材料评审
           </button>
+          {!auditMode && <SlideMaker files={selectedFiles} {...(input.length <= 64 && !input.includes('\n') ? {title:input} : {text:input})} />}
         </div>
 
         {/* ============ 附件预览条（仅普通模式） ============ */}
@@ -283,30 +263,25 @@ export default function ChatInput({
           className={`relative transition-all shadow-sm ${
             auditMode
               ? 'bg-[#2a2b3d] border border-gray-700 rounded-xl p-5 shadow-lg'
-              : `flex items-end gap-2 ${isRAGEnabled ? 'bg-[#1e3a5f] border-cyan-800' : 'bg-[#313244] border-gray-700'} p-2 ${
+              : `flex items-end gap-2 bg-[#313244] border-gray-700 p-2 ${
                   selectedFiles.length > 0 || selectedUrls.length > 0 || selectedImages.length > 0
                     ? 'rounded-b-xl rounded-tr-xl border'
                     : 'rounded-xl border'
                 } focus-within:ring-1 ${
-                  isRAGEnabled
-                    ? 'focus-within:ring-cyan-500 focus-within:border-cyan-500'
-                    : 'focus-within:ring-blue-500 focus-within:border-blue-500'
+                    'focus-within:ring-blue-500 focus-within:border-blue-500'
                 }`
           }`}
         >
-          {auditMode ? (
+          <div hidden={!auditMode}>
             <TmgAuditWizard
-              materials={materials}
-              parsing={parsing}
               isGenerating={isGenerating}
-              onUploadMaterial={onUploadMaterial}
-              onRemoveMaterial={onRemoveMaterial}
               onExecute={(jobs, emailConfig) => {
                 onExecuteAudit(jobs, emailConfig);
                 setAuditMode(false);
               }}
             />
-          ) : (
+          </div>
+          {!auditMode && (
             <>
               <input
                 type="file"
@@ -370,8 +345,8 @@ export default function ChatInput({
                   }
                 }}
                 disabled={isSubmitting}
-                placeholder={isProcessing ? "转换图片中，请稍候..." : isGenerating ? "模型正在处理任务中..." : (isRAGEnabled ? "已连接知识库，可以直接对历史文件和对话提问..." : "输入消息或直接 Ctrl+V 粘贴文件/图片，内容由模型自动生成，可能存在幻觉或事实偏差，仅供参考。")}
-                className={`w-full max-h-48 min-h-[44px] bg-transparent border-none focus:ring-0 resize-none py-2.5 px-3 outline-none ${isRAGEnabled ? 'text-cyan-50 placeholder-cyan-200/50' : 'text-gray-200 placeholder-gray-500'} ${isSubmitting ? 'opacity-50 cursor-not-allowed' : ''}`}
+                placeholder={isProcessing ? "转换图片中，请稍候..." : isGenerating ? "模型正在处理任务中..." : ("输入消息或直接 Ctrl+V 粘贴文件/图片，内容由模型自动生成，可能存在幻觉或事实偏差，仅供参考。")}
+                className={`w-full max-h-48 min-h-[44px] bg-transparent border-none focus:ring-0 resize-none py-2.5 px-3 outline-none text-gray-200 placeholder-gray-500 ${isSubmitting ? 'opacity-50 cursor-not-allowed' : ''}`}
                 rows={1}
               />
 
@@ -379,7 +354,7 @@ export default function ChatInput({
                 <button
                   type="submit"
                   disabled={isSubmitting || (!input.trim() && selectedFiles.length === 0 && selectedUrls.length === 0 && selectedImages.length === 0)}
-                  className={`p-2 ${isRAGEnabled ? 'bg-cyan-600 hover:bg-cyan-700' : 'bg-blue-600 hover:bg-blue-700'} text-white rounded-lg disabled:opacity-50 disabled:cursor-not-allowed transition-colors`}
+                  className={`p-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg disabled:opacity-50 disabled:cursor-not-allowed transition-colors`}
                 >
                   <Send size={20} />
                 </button>
@@ -393,12 +368,6 @@ export default function ChatInput({
           <div className="flex justify-between items-center mt-2 px-1">
             <div className="flex items-center gap-3">
               <span className="text-xs text-gray-500">按 Enter 发送，或直接截屏/复制文件粘贴。单次对话的上下文限制为200k token</span>
-              {selectedFiles.length > 0 && (
-                <div className="flex items-center gap-1.5 text-xs animate-in fade-in duration-300">
-                  <input type="checkbox" id="publicToggle" checked={isPublic} onChange={(e) => setIsPublic(e.target.checked)} className="rounded border-gray-600 bg-[#313244] text-blue-500 cursor-pointer" />
-                  <label htmlFor="publicToggle" className="cursor-pointer text-gray-400 hover:text-gray-300">保存到公共数据库</label>
-                </div>
-              )}
             </div>
 
             {selectedImages.length > 0 && (

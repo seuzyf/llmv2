@@ -34,6 +34,7 @@ export interface Message {
   progress?: number;
   isTemplateCall?: boolean;
   taskName?: string;
+  auditRun?: string;
   auditPrompt?: string;       // 真正发给模型的 prompt（不进气泡）
   reportId?: string;          // 保存后的报告 ID
   isolated?: boolean;         // 【新增】审核任务专用：隔离上下文，不带历史

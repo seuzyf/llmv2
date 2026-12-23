@@ -1,4 +1,5 @@
 // src/components/MessageList.tsx
+import SlideMaker from './SlideMaker';
 import React, { useEffect, useRef, useState } from 'react';
 import { Message, ChatSession, Citation } from '../types';
 import {
@@ -9,6 +10,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
 import { vscDarkPlus } from 'react-syntax-highlighter/dist/esm/styles/prism';
+import TmgEvidence, { Source } from './TmgEvidence';
 import EmailDialog, { EmailTarget } from './EmailDialog';
 
 interface MessageListProps {
@@ -17,6 +19,7 @@ interface MessageListProps {
 }
 
 export default function MessageList({ session, isGenerating }: MessageListProps) {
+  const [source, setSource] = useState<Source>();
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const [activeCitation, setActiveCitation] = useState<Citation | null>(null);
   const [emailTarget, setEmailTarget] = useState<EmailTarget | null>(null);
@@ -33,6 +36,7 @@ export default function MessageList({ session, isGenerating }: MessageListProps)
 
   return (
     <div className="flex-1 overflow-y-auto p-4 md:p-6 space-y-6 relative">
+      {source && <TmgEvidence source={source} close={()=>setSource(undefined)}/>}
       {session.messages.length === 0 ? (
         <div className="h-full flex flex-col items-center justify-center text-gray-500 space-y-4">
           <div className="w-16 h-16 bg-[#313244] rounded-full flex items-center justify-center">
@@ -206,6 +210,14 @@ export default function MessageList({ session, isGenerating }: MessageListProps)
                             <ReactMarkdown
                               remarkPlugins={[remarkGfm]}
                               components={{
+                                a({href,children}) {
+                                  if (message.auditRun && href?.match(/^#tmg-[EF]\d{4,}$/)) {
+                                    const id = href.slice(5);
+                                    return <button className="bg-cyan-400/10 rounded-md text-xs text-cyan-300 hover:underline px-2 py-1"
+                                      title="定位原文" onClick={()=>setSource({run:message.auditRun!,id})}>{id} ↗</button>;
+                                  }
+                                  return <a href={href}>{children}</a>;
+                                },
                                 code({ node, inline, className, children, ...props }: any) {
                                   const match = /language-(\w+)/.exec(className || '');
                                   return !inline && match ? (
@@ -228,10 +240,13 @@ export default function MessageList({ session, isGenerating }: MessageListProps)
                                 },
                               }}
                             >
-                              {displayContent || (isGenerating && !displayReasoning ? '模型正在思考中...' : '')}
+                              {(message.auditRun ? displayContent.replace(/`(\[[EF]\d{4,}\])`/g,'$1').replace(/\[([EF]\d{4,})\](?!\()/g,'[$1](#tmg-$1)') : displayContent) || (isGenerating && !displayReasoning ? '模型正在思考中...' : '')}
                             </ReactMarkdown>
                           </div>
 
+                          {!isCurrentGenerating && displayContent.trim() && (
+                            <div className="mt-3"><SlideMaker text={displayContent} title={message.auditRun ? session.messages[session.messages.indexOf(message)-1]?.taskName : undefined}/></div>
+                          )}
                           {message.reportId && !isCurrentGenerating && (
                             <div className="mt-3 flex items-center gap-2 flex-wrap">
                               <a
@@ -262,7 +277,7 @@ export default function MessageList({ session, isGenerating }: MessageListProps)
                             <div className="mt-4 pt-4 border-t border-gray-700/50">
                               <div className="text-xs text-gray-400 mb-3 flex items-center gap-1.5">
                                 <Database size={14} className="text-cyan-500" />
-                                知识库检索来源（点击查看原文）：
+                                历史引用来源（点击查看原文）：
                               </div>
                               <div className="flex flex-wrap gap-2">
                                 {message.citations.map((cit, idx) => (

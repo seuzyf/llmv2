@@ -1,0 +1,9 @@
+node_modules/
+dist/
+logs/
+uploads/
+__pycache__/
+.venv/
+.env
+/templates/*.pptx
+!/templates/demo.pptx

@@ -1,3 +1,4 @@
+import { adminRouter,admin,localAdminOnly } from './server/agent/admin.ts';
 // server.ts
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
@@ -13,9 +14,13 @@ import { parseFile } from './src/fileParser.ts';
 import { AUDIT_TASK_DEFS } from './src/config/auditTaskDefs.ts';
 import { MATERIALS } from './src/config/materials.ts';
 import { createMailRouter } from './server/mailer.ts';
+import { agentRouter } from './server/agent/router.ts';
+import { slideSkills } from './server/slideSkills.ts';
+import { tmgRouter } from './server/tmg.ts';
+import os from 'node:os';
 import crypto from 'crypto';
 
-process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+
 
 // 1. 初始化目录结构
 const DIRS = ['logs', 'logs/users', 'logs/reports', 'uploads', 'uploads/users', 'uploads/public', 'uploads/templates'];
@@ -23,177 +28,10 @@ DIRS.forEach((dir) => {
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
 });
 
-// ========= RAG 与向量存储 =========
-const LM_BASE_URL = (process.env.LM_STUDIO_URL || 'http://127.0.0.1:1234/v1/chat/completions').replace('/chat/completions', '');
-const VECTOR_DB_PATH = path.join(process.cwd(), 'logs', 'vectorDB.json');
-
-interface VectorRecord {
-  id: string;
-  sourceId?: string;
-  namespace: string;
-  type: 'file' | 'chat';
-  name: string;
-  content: string;
-  vector: number[];
-  url?: string;
-  fileHash?: string;
-}
-
-let vectorDB: VectorRecord[] = [];
-
-function loadVectorDB() {
-  if (fs.existsSync(VECTOR_DB_PATH)) {
-    try {
-      const stat = fs.statSync(VECTOR_DB_PATH);
-      if (stat.size > 400 * 1024 * 1024) {
-        console.warn(`[VectorDB] ⚠️ 向量库文件 ${(stat.size / 1024 / 1024).toFixed(1)}MB 过大，跳过加载并重命名为 .bak`);
-        fs.renameSync(VECTOR_DB_PATH, `${VECTOR_DB_PATH}.bak`);
-        vectorDB = [];
-        return;
-      }
-      vectorDB = JSON.parse(fs.readFileSync(VECTOR_DB_PATH, 'utf-8'));
-      console.log(`[VectorDB] 已加载本地向量库，当前记录数: ${vectorDB.length}`);
-    } catch (e) {
-      console.error('[VectorDB] 读取本地向量库失败，已重置', e);
-      vectorDB = [];
-    }
-  }
-}
-
-function saveVectorDB() {
-  fs.writeFileSync(VECTOR_DB_PATH, JSON.stringify(vectorDB));
-}
-
-loadVectorDB();
-
-function getFileHash(filePath: string): string {
-  try {
-    const fileBuffer = fs.readFileSync(filePath);
-    const hashSum = crypto.createHash('md5');
-    hashSum.update(fileBuffer);
-    return hashSum.digest('hex');
-  } catch (e) {
-    return '';
-  }
-}
-
-function chunkText(text: string, chunkSize = 2000, overlap = 100): string[] {
-  const chunks: string[] = [];
-  let start = 0;
-  while (start < text.length) {
-    chunks.push(text.slice(start, start + chunkSize));
-    start += chunkSize - overlap;
-  }
-  return chunks;
-}
-
-function cosineSimilarity(vecA: number[], vecB: number[]) {
-  let dotProduct = 0, normA = 0, normB = 0;
-  for (let i = 0; i < vecA.length; i++) {
-    dotProduct += vecA[i] * vecB[i];
-    normA += vecA[i] * vecA[i];
-    normB += vecB[i] * vecB[i];
-  }
-  if (normA === 0 || normB === 0) return 0;
-  return dotProduct / (Math.sqrt(normA) * Math.sqrt(normB));
-}
-
-const embeddingQueue: Array<() => Promise<void>> = [];
-let isProcessingQueue = false;
-
-async function processQueue() {
-  if (isProcessingQueue) return;
-  isProcessingQueue = true;
-  while (embeddingQueue.length > 0) {
-    const task = embeddingQueue.shift();
-    if (task) { try { await task(); } catch (e) { console.error("[Queue] 任务执行失败:", e); } }
-  }
-  isProcessingQueue = false;
-}
-
-function enqueueEmbeddingTask(task: () => Promise<void>) {
-  embeddingQueue.push(task);
-  processQueue();
-}
-
-async function getEmbeddings(inputs: string[]): Promise<number[][]> {
-  if (!inputs.length) return [];
-  try {
-    const response = await fetch(`${LM_BASE_URL}/embeddings`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ input: inputs, model: 'qwen3-embedding' }),
-    });
-    if (!response.ok) throw new Error(await response.text());
-    const data = await response.json();
-    return data.data.map((d: any) => d.embedding);
-  } catch (e) {
-    console.error("[Embedding] 请求失败:", e);
-    return [];
-  }
-}
-
-const SYNC_CACHE_PATH = path.join(process.cwd(), 'logs', 'syncCache.json');
-let syncCache: Record<string, number> = {};
-if (fs.existsSync(SYNC_CACHE_PATH)) {
-  try { syncCache = JSON.parse(fs.readFileSync(SYNC_CACHE_PATH, 'utf-8')); } catch (e) {}
-}
-
-async function syncPublicFolder() {
-  console.log(`\n[Sync] 正在启动公共文件夹自动同步扫描...`);
-  const publicDir = path.join('uploads', 'public');
-  if (!fs.existsSync(publicDir)) return;
-  const files = fs.readdirSync(publicDir);
-  let newlyIndexedCount = 0;
-  let cacheUpdated = false;
-  for (const filename of files) {
-    const filePath = path.join(publicDir, filename);
-    if (filename.startsWith('.') || !fs.statSync(filePath).isFile()) continue;
-    const stat = fs.statSync(filePath);
-    const mtime = stat.mtimeMs;
-    if (syncCache[filename] === mtime) continue;
-    const fileUrl = `/uploads/public/${filename}`;
-    const fileHash = getFileHash(filePath);
-    if (vectorDB.some(v => v.namespace === 'public' && v.fileHash === fileHash)) {
-      syncCache[filename] = mtime; cacheUpdated = true; continue;
-    }
-    vectorDB = vectorDB.filter(v => !(v.namespace === 'public' && v.name === filename && v.type === 'file'));
-    console.log(`[Sync] 发现新加入或已修改的公共文件: ${filename}，准备处理...`);
-    try {
-      const result = await parseFile(filePath, filename);
-      const text = result.text || '';
-      if (text && !text.startsWith('[⚠️')) {
-        const chunks = chunkText(text);
-        enqueueEmbeddingTask(async () => {
-          let embedSuccess = true;
-          for (let i = 0; i < chunks.length; i += 10) {
-            const batch = chunks.slice(i, i + 10);
-            const embs = await getEmbeddings(batch);
-            if (!embs.length) { embedSuccess = false; break; }
-            embs.forEach((vec, idx) => {
-              vectorDB.push({
-                id: `sync-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-                sourceId: fileUrl, namespace: 'public', type: 'file',
-                name: filename, content: batch[idx], vector: vec,
-                url: fileUrl, fileHash,
-              });
-            });
-          }
-          if (embedSuccess) {
-            console.log(`[Sync] 公共文件索引完成: ${filename}`);
-            saveVectorDB();
-            syncCache[filename] = mtime;
-            fs.writeFileSync(SYNC_CACHE_PATH, JSON.stringify(syncCache));
-          }
-        });
-        newlyIndexedCount++;
-      }
-    } catch (e) { console.error(`[Sync] 解析失败: ${filename}`, e); }
-  }
-  if (cacheUpdated) fs.writeFileSync(SYNC_CACHE_PATH, JSON.stringify(syncCache));
-  console.log(`[Sync] 同步任务调度完成，共发现 ${newlyIndexedCount} 个待处理的变动文件。\n`);
-}
-
+// ========= 模型服务 =========
+const endpoint = (process.env.UNSLOTH_URL || process.env.LM_STUDIO_URL || 'http://10.87.73.71:1234')
+  .replace(/\/+$/, '').replace(/\/chat\/completions$/, '');
+const LM_BASE_URL = endpoint.endsWith('/v1') ? endpoint : endpoint + '/v1';
 const storage = multer.diskStorage({
   destination: (req, _file, cb) => {
     const username = decodeURIComponent(req.headers['x-user-name'] as string || 'anonymous');
@@ -246,7 +84,7 @@ async function fetchAndParse(url: string, retries = 2): Promise<any> {
         headers: { 'User-Agent': randomUA(), 'Accept': '*/*', 'Connection': 'keep-alive', 'Referer': new URL(url).origin },
       });
       const status = response.status;
-      const contentType: string = response.headers['content-type'] || '';
+      const contentType = String(response.headers['content-type'] || '');
       if (status >= 400) continue;
       if (contentType && !contentType.includes('text/') && !contentType.includes('application/xhtml') && !contentType.includes('application/xml') && !contentType.includes('application/json')) {
         return { title: '非文本内容', text: `[⚠️ 系统日志：无法提取非文本内容 (${contentType})]`, url, hasError: true };
@@ -280,6 +118,7 @@ interface AuditPromptJson {
 }
 
 function loadPromptDef(taskId: string): AuditPromptJson | null {
+  if(typeof taskId!=='string'||!/^[a-zA-Z0-9_-]+$/.test(taskId))return null;
   const p = path.join(process.cwd(), 'src', 'audit_tasks', `${taskId}.json`);
   if (!fs.existsSync(p)) return null;
   try { return JSON.parse(fs.readFileSync(p, 'utf-8')); }
@@ -330,24 +169,87 @@ async function startServer() {
   const app = express();
   const PORT = Number(process.env.PORT) || 3000;
 
+  const adminPort=Number(process.env.ADMIN_PORT??3001);
+  if(!Number.isInteger(adminPort)||adminPort<1||adminPort>65535||adminPort===PORT)
+    throw Error('ADMIN_PORT 必须为 1 到 65535 的独立端口，请与 PORT 区分');
+  const local=express();
+  local.use(localAdminOnly);
+  local.use('/api/admin',express.json({limit:'32kb'}),adminRouter());
+  local.use('/api',(req,res,next)=>admin(req)?next():res.status(401).json({error:'请重新登录本机管理台'}));
+  app.use(['/api/admin','/admin','/chat/admin'],(_req,res)=>res.sendStatus(404));
+  app.use('/api',(req,res,next)=>req.get('x-admin-token')?res.sendStatus(403):next());
   app.use(express.json({ limit: '500mb' }));
-  app.use('/uploads', express.static(path.join(process.cwd(), 'uploads')));
+  app.use('/uploads', express.static(path.join(process.cwd(), 'uploads'), {setHeaders(res) {
+    res.setHeader('Content-Disposition','attachment');
+    res.setHeader('Content-Security-Policy',"sandbox; default-src 'none'");
+    res.setHeader('X-Content-Type-Options','nosniff');
+  }}));
+  app.use('/api/rag', (_req,res)=>res.sendStatus(404));
+  const validName = (v:unknown) => typeof v === 'string' && /^[\p{L}\p{N} _@.-]{1,100}$/u.test(v) && !/[. ]$/.test(v);
+  app.use(['/api/reports', '/api/upload', '/api/logs/:username'], (req,res,next)=>{
+    let name:unknown;
+    try {
+      name = req.params.username ?? (/^\/api\/upload\/?$/i.test(req.baseUrl) ? decodeURIComponent(req.get('x-user-name') || 'anonymous') : req.method==='POST' ? req.body?.username : req.query.username);
+    } catch { return res.sendStatus(400); }
+    if(!validName(name))return res.sendStatus(400);
+    next();
+  });
+  app.param('id',(req,res,next,id)=>validName(id)? next():res.sendStatus(400));
+
+  const tasks=agentRouter(LM_BASE_URL, PORT);
+  const materials=tmgRouter(LM_BASE_URL);
+  local.use('/api',express.json({limit:'500mb'}));
+  local.use('/api/agent',tasks);
+  local.use('/api/tmg',materials);
+  local.use('/api',(_req,res)=>res.sendStatus(404));
+  app.use('/api/agent', tasks);
+  app.use('/api/tmg', materials);
   app.use('/api/mail', createMailRouter());
+
+  // Resolve on every request so replacing the local file needs no server restart.
+  app.get('/api/slides/skills', (_req, res) => res.set('Cache-Control','no-store').json(slideSkills()));
+  app.get('/api/slides/template', (_req, res) => {
+    const dir = path.resolve('templates');
+    const name = fs.existsSync(path.join(dir, 'default.pptx')) ? 'default.pptx' : 'demo.pptx';
+    res.set({ 'Cache-Control': 'no-store', 'X-Template-Name': name });
+    res.sendFile(path.join(dir, name), err => {
+      if (err && !res.headersSent) res.status(404).json({error: '无法读取模板'});
+    });
+  });
+
+  // Template source documents are temporary.
+  const sourceUpload = multer({
+    storage: multer.diskStorage({
+      destination: os.tmpdir(),
+      filename: (_, file, cb) => cb(null, crypto.randomUUID() + path.extname(file.originalname).toLowerCase()),
+    }),
+    fileFilter: (_, file, cb) => cb(null, /\.(txt|md|csv|json|pdf|docx|pptx|xlsx)$/i.test(file.originalname)),
+    limits: { fileSize: 40 * 1024 * 1024, files: 1, fields: 0 },
+  }).single('file');
+  app.post('/api/slides/source', (req, res) => {
+    sourceUpload(req, res, async err => {
+      const file = req.file;
+      if (err || !file) return res.status(400).json({error:'文件格式不支持或超过 40 MB'});
+      try {
+        const result = await parseFile(file.path, Buffer.from(file.originalname,'latin1').toString('utf8'));
+        if (result.error || !result.text.trim()) return res.status(422).json({error:'未提取到正文'});
+        res.set('Cache-Control','no-store').json({text:result.text});
+      } catch {
+        res.status(422).json({error:'无法解析材料'});
+      } finally {
+        await fs.promises.unlink(file.path).catch(()=>console.warn('临时材料清理失败'));
+      }
+    });
+  });
 
   // ========== /api/upload ==========
   app.post('/api/upload', upload.array('files', 10), async (req, res) => {
     const files = req.files as Express.Multer.File[];
-    const isPublic = req.headers['x-is-public'] === 'true';
     const username = decodeURIComponent(req.headers['x-user-name'] as string || 'anonymous');
     const results = [];
     for (const file of files) {
       const originalName = Buffer.from(file.originalname, 'latin1').toString('utf8');
       const fileUrlPrivate = `/uploads/users/${username}/${file.filename}`;
-      const fileUrlPublic = `/uploads/public/${file.filename}`;
-      if (isPublic) { try { fs.copyFileSync(file.path, path.join('uploads', 'public', file.filename)); } catch (e) {} }
-      const currentFileHash = getFileHash(file.path);
-      const isPrivateDuplicate = vectorDB.some(v => v.namespace === username && v.fileHash === currentFileHash);
-      const isPublicDuplicate = isPublic && vectorDB.some(v => v.namespace === 'public' && v.fileHash === currentFileHash);
       let text = '';
       let parseError: string | undefined;
       try {
@@ -358,48 +260,6 @@ async function startServer() {
         parseError = `解析进程崩溃: ${unexpected?.message ?? String(unexpected)}`;
       }
       if (parseError && !text) text = `[⚠️ 系统日志：文件解析失败。详情：${parseError}]`;
-      if (text && !text.startsWith('[⚠️')) {
-        const chunks = chunkText(text);
-        if (chunks.length > 0) {
-          if (isPrivateDuplicate && (!isPublic || isPublicDuplicate)) {
-            console.log(`[Upload API] ⚡ 文件 ${originalName} (MD5匹配) 已存在，跳过知识库重复构建。`);
-          } else {
-            const hasOldPrivateVersion = vectorDB.some(v => v.namespace === username && v.name === originalName && v.type === 'file');
-            if (hasOldPrivateVersion) vectorDB = vectorDB.filter(v => !(v.namespace === username && v.name === originalName && v.type === 'file'));
-            if (isPublic) {
-              const hasOldPublicVersion = vectorDB.some(v => v.namespace === 'public' && v.name === originalName && v.type === 'file');
-              if (hasOldPublicVersion) vectorDB = vectorDB.filter(v => !(v.namespace === 'public' && v.name === originalName && v.type === 'file'));
-            }
-            enqueueEmbeddingTask(async () => {
-              let embedSuccess = true;
-              for (let i = 0; i < chunks.length; i += 10) {
-                const batch = chunks.slice(i, i + 10);
-                const embeddings = await getEmbeddings(batch);
-                if (!embeddings || embeddings.length === 0) { embedSuccess = false; break; }
-                embeddings.forEach((vec, idx) => {
-                  if (!isPrivateDuplicate) {
-                    vectorDB.push({
-                      id: Date.now().toString() + '-' + Math.random().toString(36).substring(2),
-                      sourceId: fileUrlPrivate, namespace: username, type: 'file',
-                      name: originalName, content: batch[idx], vector: vec,
-                      url: fileUrlPrivate, fileHash: currentFileHash,
-                    });
-                  }
-                  if (isPublic && !isPublicDuplicate) {
-                    vectorDB.push({
-                      id: Date.now().toString() + '-pub-' + Math.random().toString(36).substring(2),
-                      sourceId: fileUrlPublic, namespace: 'public', type: 'file',
-                      name: originalName, content: batch[idx], vector: vec,
-                      url: fileUrlPublic, fileHash: currentFileHash,
-                    });
-                  }
-                });
-              }
-              if (embedSuccess) saveVectorDB();
-            });
-          }
-        }
-      }
       results.push({ url: fileUrlPrivate, name: originalName, text, ...(parseError ? { warning: parseError } : {}) });
     }
     return res.json({ files: results });
@@ -502,43 +362,6 @@ async function startServer() {
     res.json({ success: true });
   });
 
-  // ========== /api/rag/search ==========
-  app.post('/api/rag/search', async (req, res) => {
-    const { query, username } = req.body;
-    if (!query || !username) return res.status(400).json({ error: '缺少参数' });
-    const queryEmbs = await getEmbeddings([query]);
-    if (!queryEmbs || queryEmbs.length === 0) return res.json({ citations: [] });
-    const queryVec = queryEmbs[0];
-    const privateNamespaces = [username, `${username}_chat`];
-    const privateCandidates = vectorDB.filter(v => privateNamespaces.includes(v.namespace));
-    const publicCandidates = vectorDB.filter(v => v.namespace === 'public');
-    const rankCandidates = (candidates: VectorRecord[]) => {
-      const scored = candidates.map(c => ({ ...c, score: cosineSimilarity(queryVec, c.vector) }));
-      return scored.filter(c => c.score > 0.5).sort((a, b) => b.score - a.score);
-    };
-    const privateResults = rankCandidates(privateCandidates);
-    const publicResults = rankCandidates(publicCandidates);
-    const citations: any[] = [];
-    const seen = new Set();
-    for (const r of privateResults) {
-      if (!seen.has(r.content)) {
-        seen.add(r.content);
-        citations.push({ id: r.id, type: r.type, name: r.name, content: r.content, score: r.score, url: r.url });
-        if (citations.length >= 5) break;
-      }
-    }
-    if (citations.length < 5) {
-      for (const r of publicResults) {
-        if (!seen.has(r.content)) {
-          seen.add(r.content);
-          citations.push({ id: r.id, type: r.type, name: `[公共库] ${r.name}`, content: r.content, score: r.score, url: r.url });
-          if (citations.length >= 5) break;
-        }
-      }
-    }
-    return res.json({ citations });
-  });
-
   // ========== /api/logs ==========
   app.get('/api/logs/:username', (req, res) => {
     const filePath = path.join('logs', 'users', `${req.params.username}.json`);
@@ -546,7 +369,6 @@ async function startServer() {
     return res.json(JSON.parse(fs.readFileSync(filePath, 'utf-8')));
   });
 
-  let logSaveTimers: Record<string, NodeJS.Timeout> = {};
 
   app.post('/api/logs/:username', (req, res) => {
     const username = req.params.username;
@@ -554,47 +376,6 @@ async function startServer() {
     if (!fs.existsSync(userDir)) fs.mkdirSync(userDir, { recursive: true });
     const logs = req.body;
     fs.writeFileSync(path.join(userDir, `${username}.json`), JSON.stringify(logs, null, 2));
-    if (logSaveTimers[username]) clearTimeout(logSaveTimers[username]);
-    logSaveTimers[username] = setTimeout(() => {
-      enqueueEmbeddingTask(async () => {
-        const ns = `${username}_chat`;
-        let tasks: { msgId: string, name: string, content: string }[] = [];
-        const validMsgIds = new Set<string>();
-        logs.forEach((session: any) => {
-          session.messages.forEach((msg: any) => {
-            validMsgIds.add(msg.id);
-            if ((msg.role === 'user' || msg.role === 'assistant') && msg.content) {
-              const currentContent = msg.content.substring(0, 1000);
-              const chunksForMsg = vectorDB.filter(v => v.sourceId === msg.id);
-              const existingLen = chunksForMsg.reduce((acc, curr) => acc + curr.content.length, 0);
-              if (Math.abs(existingLen - currentContent.length) > 10 || chunksForMsg.length === 0) {
-                vectorDB = vectorDB.filter(v => v.sourceId !== msg.id);
-                tasks.push({ msgId: msg.id, name: session.title || '对话', content: currentContent });
-              }
-            }
-          });
-        });
-        const beforeLen = vectorDB.length;
-        vectorDB = vectorDB.filter(v => {
-          if (v.namespace === ns && v.type === 'chat') return v.sourceId && validMsgIds.has(v.sourceId);
-          return true;
-        });
-        if (tasks.length === 0 && vectorDB.length === beforeLen) return;
-        for (let i = 0; i < tasks.length; i += 10) {
-          const batch = tasks.slice(i, i + 10);
-          const embs = await getEmbeddings(batch.map(t => t.content));
-          if (!embs || embs.length === 0) continue;
-          embs.forEach((vec, idx) => {
-            vectorDB.push({
-              id: Date.now().toString() + '-' + Math.random().toString(36).substring(2),
-              sourceId: batch[idx].msgId, namespace: ns, type: 'chat',
-              name: batch[idx].name, content: batch[idx].content, vector: vec,
-            });
-          });
-        }
-        saveVectorDB();
-      });
-    }, 3005);
     return res.json({ success: true });
   });
 
@@ -670,18 +451,33 @@ async function startServer() {
   });
 
   // ========== Vite / 静态文件 ==========
+  const adminHtml=(html:string)=>html.replace('<head>','<head><meta name="llmv2-entry" content="local-admin">').replace('AI模型对话系统','本机管理台');
   if (process.env.NODE_ENV !== 'production') {
-    const vite = await createViteServer({ server: { middlewareMode: true }, appType: 'spa' });
+    const vite = await createViteServer({ server: { middlewareMode: true, fs:{deny:['.env','.env.*','*.{crt,pem}','**/.git/**','**/skills/**','**/logs/**','**/uploads/**']} }, appType: 'spa' });
+    local.get('/',async(_req,res,next)=>{
+      try{
+        const html=await vite.transformIndexHtml('/chat/index.html',fs.readFileSync('index.html','utf8'));
+        res.type('html').send(adminHtml(html));
+      }catch(error){next(error)}
+    });
+    local.use(vite.middlewares);
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), 'dist');
+    local.get('/',(_req,res)=>res.type('html').send(adminHtml(fs.readFileSync(path.join(distPath,'index.html'),'utf8'))));
+    local.use('/chat/assets',express.static(path.join(distPath,'assets')));
+    app.use('/chat',express.static(distPath));
     app.use(express.static(distPath));
     app.get('*', (_req, res) => res.sendFile(path.join(distPath, 'index.html')));
   }
 
+  local.listen(adminPort,'127.0.0.1',()=>{
+    console.log('本机管理台 http://localhost:'+adminPort+'/');
+  }).on('error',(err:NodeJS.ErrnoException)=>{
+    console.error('本机管理台未启动，请检查 ADMIN_PORT 和端口占用。',err.code);
+  });
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`✅ 服务启动: http://localhost:${PORT}`);
-    syncPublicFolder();
   });
 }
 

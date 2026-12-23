@@ -1,12 +1,11 @@
 // src/components/ChatArea.tsx
 import React, { useRef } from 'react';
 import { v4 as uuidv4 } from 'uuid';
-import { Message, ChatSession, MessageFile, MessageImage, Citation } from '../types';
+import { Message, ChatSession, MessageFile, MessageImage } from '../types';
 import { browserFetchUrl } from '../utils/browserFetch';
 import MessageList from './MessageList';
 import ChatInput from './ChatInput';
-import { MaterialFile, EmailConfig } from './TmgAuditWizard';
-import { MATERIALS } from '../config/materials';
+import { AuditJob, EmailConfig, Report, tmgRequest } from '../tmg';
 
 interface ChatAreaProps {
   session: ChatSession;
@@ -20,9 +19,6 @@ export default function ChatArea({ session, onUpdateMessages, isGenerating, setI
   const MAX_CONTEXT_CHARS = 120000;
   const abortControllerRef = useRef<AbortController | null>(null);
 
-  const [materials, setMaterials] = React.useState<Record<string, MaterialFile[]>>({});
-  const [parsing, setParsing] = React.useState(false);
-
   const getUsername = () => localStorage.getItem('chat_username') || 'anonymous';
 
   // ============================================================
@@ -31,18 +27,10 @@ export default function ChatArea({ session, onUpdateMessages, isGenerating, setI
   const processChatStream = async (
     currentMessages: Message[],
     assistantId: string,
-    injectedCitations?: Citation[],
-    keepGenerating: boolean = false,
   ): Promise<Message[]> => {
     abortControllerRef.current = new AbortController();
     let assistantMsg = currentMessages.find(m => m.id === assistantId)!;
 
-    if (injectedCitations && injectedCitations.length > 0) {
-      assistantMsg.citations = injectedCitations;
-    }
-
-    let finalBotContent = '';
-    let finalUserContent = '';
     let firstTokenTime = 0;
     let finalMessages: Message[] = [...currentMessages.slice(0, -1), { ...assistantMsg }];
 
@@ -99,20 +87,6 @@ export default function ChatArea({ session, onUpdateMessages, isGenerating, setI
         }
 
         if (currentChars > MAX_CONTEXT_CHARS) break;
-      }
-
-      if (injectedCitations && injectedCitations.length > 0) {
-        const lastUserMsg = apiMessages[apiMessages.length - 1];
-        if (lastUserMsg && lastUserMsg.role === 'user') {
-          const contextStr = injectedCitations.map((c: any) => `[来源: ${c.name}]\n${c.content}`).join('\n\n');
-          const augmentedInput = `参考以下检索到的历史资料来回答我的问题：\n\n<检索资料>\n${contextStr}\n</检索资料>\n\n我的问题：${lastUserMsg.content}`;
-          if (typeof lastUserMsg.content === 'string') {
-            lastUserMsg.content = augmentedInput;
-          } else if (Array.isArray(lastUserMsg.content)) {
-            const textObj = lastUserMsg.content.find((c: any) => c.type === 'text');
-            if (textObj) textObj.text = augmentedInput;
-          }
-        }
       }
 
       const response = await fetch('/api/chat', {
@@ -184,8 +158,6 @@ export default function ChatArea({ session, onUpdateMessages, isGenerating, setI
       finalMessages = [...currentMessages.slice(0, -1), { ...assistantMsg }];
       onUpdateMessages(finalMessages);
 
-      finalBotContent = assistantMsg.content;
-      finalUserContent = currentMessages.slice().reverse().find(m => m.role === 'user')?.content || '';
     } catch (error: any) {
       if (error.name !== 'AbortError') {
         let friendlyError = error.message;
@@ -200,29 +172,9 @@ export default function ChatArea({ session, onUpdateMessages, isGenerating, setI
       assistantMsg.timestamp = Date.now();
       finalMessages = [...currentMessages.slice(0, -1), { ...assistantMsg }];
       onUpdateMessages(finalMessages);
-      if (!keepGenerating) setIsGenerating(false);
+      setIsGenerating(false);
       abortControllerRef.current = null;
 
-      if (finalBotContent && finalBotContent.trim() !== '') {
-        const embedUsername = getUsername();
-        const executeEmbedding = () => {
-          fetch('/api/rag/embed', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              username: embedUsername,
-              prompt: finalUserContent,
-              response: finalBotContent,
-              timestamp: Date.now(),
-            }),
-          }).catch(err => console.error('[Embedding API] 后台同步失败:', err));
-        };
-        if ('requestIdleCallback' in window) {
-          (window as any).requestIdleCallback(executeEmbedding, { timeout: 10000 });
-        } else {
-          setTimeout(executeEmbedding, 2000);
-        }
-      }
     }
 
     return finalMessages;
@@ -236,26 +188,8 @@ export default function ChatArea({ session, onUpdateMessages, isGenerating, setI
     selectedFiles: File[],
     selectedUrls: string[],
     selectedImages: MessageImage[],
-    isRAGEnabled: boolean = false,
-    isPublic: boolean = false
   ) => {
     const userMsgId = uuidv4();
-    let fetchedCitations: Citation[] = [];
-
-    if (isRAGEnabled && input.trim()) {
-      try {
-        const ragRes = await fetch('/api/rag/search', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ query: input, username: getUsername() }),
-        });
-        if (ragRes.ok) {
-          const ragData = await ragRes.json();
-          if (ragData.citations && ragData.citations.length > 0) fetchedCitations = ragData.citations;
-        }
-      } catch (err) { console.error('[RAG Frontend] RAG 检索网络请求失败', err); }
-    }
-
     const currentAttachedUrls = [...selectedUrls];
     const urlRegex = /(https?:\/\/[a-zA-Z0-9\-._~:/?#[\]@!$&'()*+,;=%]+)/g;
     const inlineUrls = input.match(urlRegex) || [];
@@ -304,7 +238,6 @@ export default function ChatArea({ session, onUpdateMessages, isGenerating, setI
           xhr.onerror = () => reject(new Error('网络错误'));
           xhr.open('POST', '/api/upload');
           xhr.setRequestHeader('X-User-Name', encodeURIComponent(getUsername()));
-          xhr.setRequestHeader('X-Is-Public', isPublic ? 'true' : 'false');
           xhr.send(formData);
         });
 
@@ -369,208 +302,35 @@ export default function ChatArea({ session, onUpdateMessages, isGenerating, setI
     currentMessages = [...currentMessages, assistantMsg];
     onUpdateMessages(currentMessages);
 
-    await processChatStream(currentMessages, assistantId, fetchedCitations, false);
+    await processChatStream(currentMessages, assistantId);
   };
 
   // ============================================================
-  // 材料上传（支持一个槽多文件 + 保存 serverUrl）
-  // ============================================================
-  const handleUploadMaterial = async (materialId: string, files: File[]) => {
-    if (files.length === 0) return;
-
-    const pendingList: MaterialFile[] = files.map((file) => ({
-      id: uuidv4(),
-      file,
-      name: file.name,
-      type: file.type.startsWith('image/') ? 'image' : 'text',
-      content: '',
-      status: 'parsing',
-    }));
-
-    setMaterials((prev) => ({
-      ...prev,
-      [materialId]: [...(prev[materialId] || []), ...pendingList],
-    }));
-
-    setParsing(true);
-
-    await Promise.all(
-      files.map(async (file, i) => {
-        const item = pendingList[i];
-        const isImage = file.type.startsWith('image/');
-
-        if (isImage) {
-          try {
-            const base64 = await new Promise<string>((resolve, reject) => {
-              const reader = new FileReader();
-              reader.onload = () => resolve(reader.result as string);
-              reader.onerror = reject;
-              reader.readAsDataURL(file);
-            });
-            setMaterials((prev) => ({
-              ...prev,
-              [materialId]: (prev[materialId] || []).map((m) =>
-                m.id === item.id ? { ...m, type: 'image', base64, status: 'ready' } : m
-              ),
-            }));
-          } catch (e: any) {
-            setMaterials((prev) => ({
-              ...prev,
-              [materialId]: (prev[materialId] || []).map((m) =>
-                m.id === item.id ? { ...m, status: 'error', error: e.message } : m
-              ),
-            }));
-          }
-          return;
-        }
-
-        try {
-          const formData = new FormData();
-          formData.append('files', file);
-          const result = await new Promise<any>((resolve, reject) => {
-            const xhr = new XMLHttpRequest();
-            xhr.onload = () => {
-              if (xhr.status >= 200 && xhr.status < 300) resolve(JSON.parse(xhr.responseText));
-              else reject(new Error('上传失败'));
-            };
-            xhr.onerror = () => reject(new Error('网络错误'));
-            xhr.open('POST', '/api/upload');
-            xhr.setRequestHeader('X-User-Name', encodeURIComponent(getUsername()));
-            xhr.setRequestHeader('X-Is-Public', 'false');
-            xhr.send(formData);
-          });
-
-          const r = result.files?.[0];
-          if (!r || !r.text || r.text.startsWith('[⚠️')) {
-            setMaterials((prev) => ({
-              ...prev,
-              [materialId]: (prev[materialId] || []).map((m) =>
-                m.id === item.id ? {
-                  ...m,
-                  // 保留 serverUrl，即便解析失败，只要文件已上传到服务器就可作为附件
-                  serverUrl: r?.url,
-                  status: 'error',
-                  error: r?.warning || '解析失败',
-                } : m
-              ),
-            }));
-          } else {
-            setMaterials((prev) => ({
-              ...prev,
-              [materialId]: (prev[materialId] || []).map((m) =>
-                m.id === item.id ? { ...m, content: r.text, serverUrl: r.url, status: 'ready' } : m
-              ),
-            }));
-          }
-        } catch (e: any) {
-          setMaterials((prev) => ({
-            ...prev,
-            [materialId]: (prev[materialId] || []).map((m) =>
-              m.id === item.id ? { ...m, status: 'error', error: e.message } : m
-            ),
-          }));
-        }
-      })
-    );
-
-    setParsing(false);
-  };
-
-  const handleRemoveMaterial = (materialId: string, fileId: string) => {
-    setMaterials((prev) => {
-      const next = { ...prev };
-      const arr = (next[materialId] || []).filter((m) => m.id !== fileId);
-      if (arr.length === 0) delete next[materialId];
-      else next[materialId] = arr;
-      return next;
-    });
-  };
-
-  // ============================================================
-  // 单个审核任务
-  // ============================================================
+  // TMG 审核独立于普通对话，不把历史消息拼入证据。
   const executeAuditTaskOnce = async (
-    currentMessages: Message[],
-    job: { taskId: string; taskName: string; materials: Record<string, MaterialFile[]> },
-    emailConfig?: EmailConfig
+    currentMessages: Message[], job: AuditJob, emailConfig?: EmailConfig
   ): Promise<Message[]> => {
-    const textMaterials: Record<string, string> = {};
-    const imageMaterials: MessageImage[] = [];
-    const materialDisplayNames: string[] = [];
-    const materialAttachmentUrls: string[] = [];   // 邮件附件用
-
-    for (const [id, files] of Object.entries(job.materials)) {
-      for (const m of files) {
-        if (m.status !== 'ready') continue;
-        materialDisplayNames.push(m.name);
-
-        if (m.serverUrl) materialAttachmentUrls.push(m.serverUrl);
-
-        if (m.type === 'image' && m.base64) {
-          imageMaterials.push({ name: m.name, base64: m.base64 });
-        } else if (m.type === 'text' && m.content) {
-          const header = `--- 文件：${m.name} ---`;
-          const block = `${header}\n${m.content}`;
-          textMaterials[id] = textMaterials[id] ? `${textMaterials[id]}\n\n${block}` : block;
-        }
-      }
-    }
-
-    const prepRes = await fetch('/api/audit/prepare', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ taskId: job.taskId, materials: textMaterials }),
-    });
-    if (!prepRes.ok) {
-      const t = await prepRes.text();
-      throw new Error(`准备失败: ${t}`);
-    }
-    const { prompt } = await prepRes.json();
-
-    const userMsgId = uuidv4();
-    const usedMaterialList: MessageFile[] = [];
-    for (const [id, files] of Object.entries(job.materials)) {
-      const matDef = MATERIALS.find(x => x.id === id);
-      for (const m of files) {
-        if (m.status !== 'ready') continue;
-        usedMaterialList.push({
-          name: matDef?.label || id,
-          desc: m.name,
-          url: '',
-          content: '',
-        });
-      }
-    }
-
+    const materialDisplayNames = job.files.map(f=>f.desc);
     const userMessage: Message = {
-      id: userMsgId,
-      role: 'user',
-      content: job.taskName,
-      auditPrompt: prompt,
-      timestamp: Date.now(),
-      files: usedMaterialList,
-      images: imageMaterials.length > 0 ? imageMaterials : undefined,
-      isTemplateCall: true,
-      taskName: job.taskName,
+      id: uuidv4(), role: 'user', content: job.taskName, timestamp: Date.now(),
+      files: job.files.map(file=>({...file,url:'',content:''})),
+      isTemplateCall: true, taskName: job.taskName,
     };
-
-    const assistantId = uuidv4();
-    const assistantMsg: Message = {
-      id: assistantId,
-      role: 'assistant',
-      content: '',
-      reasoningContent: '',
-      timestamp: Date.now(),
-      isolated: true,
+    const assistant: Message = {
+      id: uuidv4(), role: 'assistant', content: '', timestamp: Date.now(), isolated: true,
     };
-
-    let next = [...currentMessages, userMessage, assistantMsg];
-    onUpdateMessages(next);
-
-    let finalMessages = await processChatStream(next, assistantId, undefined, true);
-
-    const finalAssistant = finalMessages[finalMessages.length - 1];
-    const fullContent = finalAssistant.content || '';
+    const next = [...currentMessages, userMessage];
+    const update = (content:string) => onUpdateMessages([...next, {...assistant,content}]);
+    update('正在准备证据…');
+    const result = await tmgRequest<Report>(job.run+'/audit', {
+      taskId: job.taskId, roles: job.roles,
+    }, update);
+    const fullContent = result.content;
+    let finalMessages: Message[] = [...next, {
+      ...assistant, content: fullContent, auditRun: job.run,
+      speed: `${result.batches} 批 · ${result.units} 个证据片段`,
+    }];
+    onUpdateMessages(finalMessages);
 
     if (fullContent.trim()) {
       try {
@@ -587,53 +347,53 @@ export default function ChatArea({ session, onUpdateMessages, isGenerating, setI
           }),
         });
 
-        if (saveRes.ok) {
-          const data = await saveRes.json();
-          finalMessages = finalMessages.map((m, i) =>
-            i === finalMessages.length - 1 ? { ...m, reportId: data.id } : m
-          );
-          onUpdateMessages(finalMessages);
+        if (!saveRes.ok) throw new Error("报告保存失败");
+        const data = await saveRes.json();
+        finalMessages = finalMessages.map((m, i) =>
+          i === finalMessages.length - 1 ? { ...m, reportId: data.id } : m
+        );
+        onUpdateMessages(finalMessages);
 
-          // ==== 自动发送邮件（HTML 正文 + .md 附件 + 材料附件）====
-          if (emailConfig?.enabled && emailConfig.to) {
-            try {
-              const mailRes = await fetch('/api/mail/send-reports', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  username: getUsername(),
-                  reports: [{ reportId: data.id, taskName: job.taskName }],
-                  to: emailConfig.to,
-                  cc: emailConfig.cc || '',
-                  subject: `[TMG审核报告] ${job.taskName}`,
-                  message: `任务「${job.taskName}」已完成，报告见下方正文，附件包含报告与本次审核使用的材料。`,
-                  extraAttachments: materialAttachmentUrls,
-                }),
-              });
-              const mailData = await mailRes.json();
+        // ==== 自动发送邮件（HTML 正文 + 材料附件）====
+        if (emailConfig?.enabled && emailConfig.to) {
+          try {
+            const mailRes = await fetch('/api/mail/send-reports', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                username: getUsername(),
+                reports: [{ reportId: data.id, taskName: job.taskName }],
+                to: emailConfig.to,
+                cc: emailConfig.cc || '',
+                subject: `[TMG审核报告] ${job.taskName}`,
+                message: `任务「${job.taskName}」已完成，报告见下方正文，附件仅包含直接归类到本项的原始文件。`,
+                auditRun: job.run, taskId: job.taskId,
+              }),
+            });
+            const mailData = await mailRes.json();
 
-              const tip = mailRes.ok
-                ? `\n\n---\n\n> 📧 **报告已通过 Outlook 发送至：**${emailConfig.to}${
-                    emailConfig.cc ? `（抄送：${emailConfig.cc}）` : ''
-                  }${mailData.materials ? ` · 附材料 ${mailData.materials} 个` : ''}`
-                : `\n\n---\n\n> ⚠️ **邮件发送失败：**${mailData.error || '未知错误'}`;
+            const tip = mailRes.ok
+              ? `\n\n---\n\n> 📧 **报告已通过 Outlook 发送至：**${emailConfig.to}${
+                  emailConfig.cc ? `（抄送：${emailConfig.cc}）` : ''
+                }${mailData.materials ? ` · 附材料 ${mailData.materials} 个` : ''}`
+              : `\n\n---\n\n> ⚠️ **邮件发送失败：**${mailData.error || '未知错误'}`;
 
-              finalMessages = finalMessages.map((m, i) =>
-                i === finalMessages.length - 1 ? { ...m, content: m.content + tip } : m
-              );
-              onUpdateMessages(finalMessages);
-              console.log(`[Mail] ${mailRes.ok ? '✅' : '❌'} ${job.taskName} → ${emailConfig.to}（材料 ${materialAttachmentUrls.length} 个）`);
-            } catch (mailErr: any) {
-              const tip = `\n\n---\n\n> ⚠️ **邮件发送失败：**${mailErr.message}`;
-              finalMessages = finalMessages.map((m, i) =>
-                i === finalMessages.length - 1 ? { ...m, content: m.content + tip } : m
-              );
-              onUpdateMessages(finalMessages);
-            }
+            finalMessages = finalMessages.map((m, i) =>
+              i === finalMessages.length - 1 ? { ...m, content: m.content + tip } : m
+            );
+            onUpdateMessages(finalMessages);
+            console.log(`[Mail] ${mailRes.ok ? '✅' : '❌'} ${job.taskName} → ${emailConfig.to}`);
+          } catch (mailErr: any) {
+            const tip = `\n\n---\n\n> ⚠️ **邮件发送失败：**${mailErr.message}`;
+            finalMessages = finalMessages.map((m, i) =>
+              i === finalMessages.length - 1 ? { ...m, content: m.content + tip } : m
+            );
+            onUpdateMessages(finalMessages);
           }
         }
       } catch (e) {
-        console.error('[Report] 保存失败:', e);
+        finalMessages = [...next, {...finalMessages[finalMessages.length-1], content:fullContent+'\n\n> 报告未能保存，邮件未发送。'}];
+        onUpdateMessages(finalMessages);
       }
     }
 
@@ -644,7 +404,7 @@ export default function ChatArea({ session, onUpdateMessages, isGenerating, setI
   // 队列执行
   // ============================================================
   const executeAuditQueue = async (
-    jobs: { taskId: string; taskName: string; materials: Record<string, MaterialFile[]> }[],
+    jobs: AuditJob[],
     emailConfig?: EmailConfig
   ) => {
     if (isGenerating || jobs.length === 0) return;
@@ -678,10 +438,6 @@ export default function ChatArea({ session, onUpdateMessages, isGenerating, setI
       <ChatInput
         isGenerating={isGenerating}
         onSubmit={handleNormalSubmit}
-        materials={materials}
-        parsing={parsing}
-        onUploadMaterial={handleUploadMaterial}
-        onRemoveMaterial={handleRemoveMaterial}
         onExecuteAudit={executeAuditQueue}
       />
     </div>

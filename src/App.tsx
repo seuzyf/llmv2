@@ -3,9 +3,16 @@ import { v4 as uuidv4 } from 'uuid';
 import { Message, ChatSession } from './types';
 import Sidebar from './components/Sidebar';
 import ChatArea from './components/ChatArea';
-import { Menu } from 'lucide-react';
+import AgentWorkspace from './components/AgentWorkspace';
+import { Menu, Workflow } from 'lucide-react';
 
 export default function App() {
+  const [agent,setAgent]=useState(location.hash==='#tasks');
+  useEffect(()=>{
+    const update=()=>setAgent(location.hash==='#tasks');
+    window.addEventListener('hashchange',update);
+    return ()=>window.removeEventListener('hashchange',update);
+  },[]);
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
@@ -138,6 +145,8 @@ export default function App() {
     );
   }
 
+  if(agent)return <AgentWorkspace username={username} close={()=>{location.hash=''}}/>;
+
   const currentSession = sessions.find(s => s.id === currentSessionId);
 
   return (
@@ -169,7 +178,7 @@ export default function App() {
 
       <div className="flex-1 flex flex-col min-w-0 h-full relative">
         <header className="h-14 border-b border-gray-800 bg-[#1e1e2e] flex items-center justify-between px-4 shrink-0">
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 min-w-0">
             <button 
               onClick={() => setIsSidebarOpen(!isSidebarOpen)}
               className="p-2 -ml-2 rounded-md hover:bg-gray-800 md:hidden text-gray-400"
@@ -180,6 +189,7 @@ export default function App() {
               {currentSession?.title || '本地大模型对话'}
             </h1>
           </div>
+          <button disabled={isGenerating} onClick={()=>{location.hash='tasks'}} className="flex gap-2 items-center text-teal-200 text-sm shrink-0 px-3 py-2 bg-teal-400/10 rounded-xl hover:bg-teal-400/20"><Workflow size={16}/>智能任务</button>
         </header>
 
         {currentSession && (

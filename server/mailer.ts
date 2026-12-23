@@ -1,4 +1,5 @@
 // server/mailer.ts
+import { auditAttachments } from './tmg.ts';
 import { Router } from 'express';
 import fs from 'fs';
 import path from 'path';
@@ -214,12 +215,13 @@ export function createMailRouter(): Router {
     if (!to) return res.status(400).json({ error: '缺少收件人 to' });
 
     /* ========== 加载报告 ========== */
+    if (typeof username !== 'string' || !/^[\p{L}\p{N} _@.-]{1,100}$/u.test(username) || /[. ]$/.test(username)) return res.sendStatus(400);
     const REPORTS_DIR = path.join(process.cwd(), 'logs', 'reports', username);
     const reportSections: { taskName: string; content: string }[] = [];
 
     for (const item of reports) {
       const { reportId } = item;
-      if (!reportId) continue;
+      if (typeof reportId !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(reportId)) continue;
       const p = path.join(REPORTS_DIR, `${reportId}.json`);
       if (!fs.existsSync(p)) {
         console.log(`[Mail] ⚠️ 报告不存在: ${p}`);
@@ -255,11 +257,13 @@ export function createMailRouter(): Router {
     console.log(`[Mail] bodyHtml 长度=${bodyHtml.length}`);
 
     /* ========== 材料附件 → 绝对路径 ========== */
-    const attachmentPaths: string[] = [];
+    const attachmentPaths: string[] = req.body.auditRun
+      ? auditAttachments(req.body.auditRun, username, req.body.taskId) : [];
     for (const relPath of extraAttachments || []) {
       if (!relPath || typeof relPath !== 'string') continue;
       const cleanPath = relPath.replace(/^\//, '');
-      const abs = path.join(process.cwd(), cleanPath);
+      const abs = path.resolve(cleanPath);
+      if (!abs.startsWith(path.resolve('uploads','users',username)+path.sep)) continue;
       if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
         attachmentPaths.push(abs);
         console.log(`[Mail] ✓ 附件: ${abs}`);
